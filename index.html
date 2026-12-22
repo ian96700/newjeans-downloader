@@ -682,6 +682,11 @@
   $("clearBtn").addEventListener("click",function(){
     urlEl.value=""; resultsEl.innerHTML=""; setStatus(""); urlEl.focus();
   });
+  /* iPhone 捷徑帶連結進來：?url=... 自動填入並開始抓取 */
+  try{
+    var q=new URLSearchParams(location.search).get("url");
+    if(q){ urlEl.value=q; start(); }
+  }catch(e){}
 })();
 </script>
 </body>
