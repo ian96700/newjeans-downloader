@@ -157,7 +157,7 @@
     <div id="status" role="status"></div>
     <div id="results"></div>
     <p class="note" id="frameWarn" hidden>⚠️ 你現在是在 App 內建畫面開啟，iPhone 可能擋下存檔與分享選單。若按了沒反應：把匯出的 HTML 檔改用 Safari 開啟再存。</p>
-    <p class="note">iPhone 正確存法（要按兩次）：①按「存到相簿」或「下載到檔案」，先把原檔準備好（看進度條）；②準備好後再按一次同一個按鈕——存相簿會跳分享選單，選「儲存影像／儲存影片」進相簿 App（選「儲存到檔案」則進檔案 App）；下載到檔案會跳 Safari 下載確認，按允許後去「檔案」App 的下載項目找。為什麼要兩次？iPhone 規定分享選單與下載必須由你的手指當下觸發，抓檔要花時間，所以先準備、再由你親手按第二次，系統才不會擋。網頁沒辦法未經你確認直接寫入相簿。大檔（32MB 以上）也抓原檔，不經轉檔壓縮。</p>
+    <p class="note">iPhone 正確存法（要按兩次）：①按「存到相簿」或「下載到檔案」，先把原檔準備好（看進度條）；②準備好後再按一次同一個按鈕——存相簿會跳分享選單，選「儲存影像／儲存影片」進相簿 App（選「儲存到檔案」則進檔案 App）；下載到檔案會跳 Safari 下載確認，按允許後去「檔案」App 的下載項目找。為什麼要兩次？iPhone 規定分享選單與下載必須由你的手指當下觸發，抓檔要花時間，所以先準備、再由你親手按第二次，系統才不會擋。網頁沒辦法未經你確認直接寫入相簿。大檔（32MB 以上）也抓原檔，不經轉檔壓縮。IG 影片直連被擋時，準備檔案會自動改走伺服器轉送等備援路徑，提示會顯示正在試哪一條，不用自己重按。</p>
   </section>
 
   <div class="scorebar" aria-hidden="true"><span>🐰×03</span><span>SCORE&nbsp; 00250</span></div>
@@ -180,7 +180,22 @@
   "use strict";
   var $ = function(id){ return document.getElementById(id); };
   var urlEl=$("url"), statusEl=$("status"), resultsEl=$("results"), goBtn=$("goBtn");
-  var COBALT=["https://rue-cobalt.xenon.zone","https://api.cobalt.liubquanti.click","https://cobaltapi.cjs.nz"];
+  var COBALT=["https://rue-cobalt.xenon.zone","https://cobaltapi.cjs.nz"];
+  /* Verified 2026-12-23 with https://www.instagram.com/p/DWeVeBhjKsI/ (8,230,790-byte mp4):
+     - rue tunnel (alwaysProxy): Access-Control-Allow-Origin *, full file, sha256 matches direct.
+     - rue redirect (fbcdn) and liubquanti redirect (cdninstagram): ACAO *, full file server-side,
+       but the fbcdn host failed on the user's iPhone (Load failed + broken preview).
+     - liubquanti: NO CORS headers at all (API, tunnel), browsers block direct calls.
+       Its redirect (different CDN host, scontent-*.cdninstagram.com, ACAO *) is only
+       reachable by proxying the POST through corsproxy.link (verified: 200, ACAO *).
+     - cobaltapi.cjs.nz: error.api.fetch.empty for this post. kittycat.boo / squair.xyz: JWT required.
+     - corsproxy.link / corsproxy.site: ACAO * but truncate at exactly 5 MiB (5,242,880 bytes),
+       so they are last-resort only and an exactly-5MiB result is rejected as truncated.
+       corsproxy.io, cors.lol need API keys; allorigins 403; codetabs 521; cors.eu.org 429. */
+  var TUNNEL_COBALT=["https://rue-cobalt.xenon.zone"];
+  var ALT_COBALT=["https://api.cobalt.liubquanti.click"];
+  var CORS_PROXIES=["https://corsproxy.link/?","https://corsproxy.site/?"];
+  var PROXY_CAP=5242880;
 
   function setStatus(msg,isErr){
     statusEl.style.display = msg ? "block" : "none";
@@ -233,13 +248,18 @@
   }
 
   /* ---------- resolvers (all in-browser) ---------- */
-  function viaCobalt(url){
+  function viaCobalt(url,opts){
+    opts=opts||{};
+    var instances=opts.instances||COBALT;
     var i=0, lastErr="解析服務沒有回應";
     function next(){
-      if(i>=COBALT.length) return Promise.reject(new Error(lastErr));
-      var inst=COBALT[i++];
-      return fetchTimeout(inst+"/",{method:"POST",headers:{"Accept":"application/json","Content-Type":"application/json"},
-        body:JSON.stringify({url:url,downloadMode:"auto",filenameStyle:"basic"})},30000)
+      if(i>=instances.length) return Promise.reject(new Error(lastErr));
+      var inst=instances[i++];
+      var payload={url:url,downloadMode:"auto",filenameStyle:"basic"};
+      if(opts.alwaysProxy) payload.alwaysProxy=true;
+      var endpoint=opts.viaProxy?opts.viaProxy+encodeURIComponent(inst+"/"):inst+"/";
+      return fetchTimeout(endpoint,{method:"POST",headers:{"Accept":"application/json","Content-Type":"application/json"},
+        body:JSON.stringify(payload)},opts.viaProxy?45000:30000)
       .then(function(r){ return r.json().catch(function(){ throw new Error("解析服務回應異常"); }); })
       .then(function(j){
         if(j.status==="redirect"||j.status==="tunnel"){
@@ -307,11 +327,18 @@
     });
   }
 
+  function viaCobaltAny(url){
+    return viaCobalt(url).catch(function(e1){
+      // Last parse resort: liubquanti through corsproxy.link (no CORS itself).
+      return viaCobalt(url,{instances:ALT_COBALT,viaProxy:CORS_PROXIES[0]})
+        .catch(function(){ throw e1; });
+    });
+  }
   function resolve(url,platform){
     url=normalizeUrl(url,platform);
     if(platform==="tiktok"){
       // tikwm free quota (10000/day) was exhausted when tested; cobalt first.
-      return viaCobalt(url).catch(function(){ return viaTikwm(url); });
+      return viaCobaltAny(url).catch(function(){ return viaTikwm(url); });
     }
     if(platform==="douyin"){
       // cobalt does not support douyin (link.invalid); tikwm is the only route.
@@ -319,10 +346,10 @@
     }
     if(platform==="threads"){
       return viaThreadsProxy(url).catch(function(e1){
-        return viaCobalt(url).catch(function(){ throw e1; });
+        return viaCobaltAny(url).catch(function(){ throw e1; });
       });
     }
-    return viaCobalt(url);
+    return viaCobaltAny(url);
   }
 
   /* ---------- download / save ----------
@@ -354,17 +381,32 @@
              jpg:"image/jpeg",png:"image/png",webp:"image/webp",gif:"image/gif"};
     return map[ext]||(kind==="video"?"video/mp4":"image/jpeg");
   }
-  function fetchOneBlob(u,progEl){
+  function fetchOneBlob(u,progEl,rejectExactSize){
     progEl.style.display="block";
     var bar=progEl.firstElementChild; bar.style.width="0%";
-    return fetch(u).then(function(r){
+    // Stall guard: abort if no data arrives for 25s, so a dead CDN host
+    // (the fbcdn host that gave "Load failed" on iPhone) fails over to the
+    // next path instead of hanging forever. Large files are fine as long
+    // as chunks keep arriving.
+    var ctrl=window.AbortController?new AbortController():null;
+    var stallTimer=null;
+    function armStall(){
+      if(!ctrl) return;
+      clearTimeout(stallTimer);
+      stallTimer=setTimeout(function(){ ctrl.abort(); },25000);
+    }
+    armStall();
+    var expected=0;
+    return fetch(u,ctrl?{signal:ctrl.signal}:undefined).then(function(r){
       if(!r.ok) throw new Error("HTTP "+r.status);
       var total=parseInt(r.headers.get("content-length")||"0",10);
+      expected=total;
       if(!r.body||!r.body.getReader) return r.blob();
       var reader=r.body.getReader(), chunks=[], got=0;
       function pump(){
         return reader.read().then(function(res){
           if(res.done) return new Blob(chunks,{type:r.headers.get("content-type")||""});
+          armStall();
           chunks.push(res.value); got+=res.value.length;
           bar.style.width=total?Math.min(100,Math.round(got/total*100))+"%":"60%";
           return pump();
@@ -372,27 +414,86 @@
       }
       return pump();
     }).then(function(blob){
+      clearTimeout(stallTimer);
       var t=String(blob.type||"").toLowerCase();
       if(!blob.size) throw new Error("抓到空檔案");
       if(t.indexOf("text/html")===0||t.indexOf("application/json")===0)
         throw new Error("抓到的是錯誤頁，不是圖片／影片檔");
+      if(expected&&blob.size!==expected)
+        throw new Error("檔案不完整（"+blob.size+"／"+expected+" bytes）");
+      if(rejectExactSize&&blob.size===rejectExactSize)
+        throw new Error("這條轉送路徑把檔案截斷在 5MB，不採用");
       bar.style.width="100%";
       return blob;
+    }).catch(function(e){
+      clearTimeout(stallTimer);
+      if(e&&e.name==="AbortError") throw new Error("連線逾時（25 秒沒收到資料）");
+      throw e;
     });
   }
-  function fetchBlobAny(item,progEl){
-    // Media CDNs (fbcdn / twimg) send Access-Control-Allow-Origin: *, so a
-    // direct fetch works. The old public proxies are dead (403/521/401 when
-    // tested 2026-12-22) and only added long delays, so: direct, one retry.
-    return fetchOneBlob(item.url,progEl).catch(function(){
+  function pickMatching(items,ctx,kind){
+    if(!items||!items.length) throw new Error("重新解析沒有拿到檔案");
+    if(ctx&&items.length===ctx.total&&items[ctx.index]) return items[ctx.index];
+    if(ctx&&items[ctx.index]&&items[ctx.index].kind===kind) return items[ctx.index];
+    for(var i=0;i<items.length;i++) if(items[i].kind===kind) return items[i];
+    return items[0];
+  }
+  function fetchBlobAny(item,progEl,ctx,hint){
+    /* Multi-path fetch. IG video goes tunnel-first: the direct fbcdn host
+       cobalt hands out can be unreachable from the phone even though it
+       sends CORS headers (verified 2026-12-23, see TUNNEL_COBALT note).
+       The tunnel URL expires ~90s after it is issued, so it is resolved
+       fresh here at prepare time, never reused from parse time.
+       Other platforms keep direct-first (that already worked) and only
+       fall back when direct fails. */
+    var cobaltable=ctx&&(ctx.platform==="ig"||ctx.platform==="x"||ctx.platform==="tiktok")&&ctx.sourceUrl;
+    var attempts=[];
+    var tunnelAttempt={label:"伺服器轉送抓檔",run:function(){
+      return viaCobalt(normalizeUrl(ctx.sourceUrl,ctx.platform),
+        {instances:TUNNEL_COBALT,alwaysProxy:true})
+        .then(function(items){ return fetchOneBlob(pickMatching(items,ctx,item.kind).url,progEl); });
+    }};
+    var directAttempt={label:"直連原檔",run:function(){
       return fetchOneBlob(item.url,progEl);
+    }};
+    var altAttempt={label:"換節點直連",run:function(){
+      // liubquanti has no CORS, so its API is reached through corsproxy.link;
+      // the media URL it returns is on a different CDN host with ACAO *.
+      return viaCobalt(normalizeUrl(ctx.sourceUrl,ctx.platform),
+        {instances:ALT_COBALT,viaProxy:CORS_PROXIES[0]})
+        .then(function(items){ return fetchOneBlob(pickMatching(items,ctx,item.kind).url,progEl); });
+    }};
+    if(cobaltable&&ctx.platform==="ig"&&item.kind==="video"){
+      // Direct is the path that already failed on the phone, so the
+      // other instance's different CDN host gets tried before it.
+      attempts.push(tunnelAttempt,altAttempt,directAttempt);
+    }else if(cobaltable){
+      attempts.push(directAttempt,tunnelAttempt,altAttempt);
+    }else{
+      attempts.push(directAttempt);
+    }
+    CORS_PROXIES.forEach(function(proxy,i){
+      attempts.push({label:"備援轉送 "+(i+1),run:function(){
+        return fetchOneBlob(proxy+encodeURIComponent(item.url),progEl,PROXY_CAP);
+      }});
     });
+    var errors=[];
+    function tryNext(i){
+      if(i>=attempts.length)
+        return Promise.reject(new Error("試了 "+attempts.length+" 條路徑都抓不到（"+errors.join("；")+"）"));
+      if(hint) setHint(hint,"準備檔案中…正在試第 "+(i+1)+"／"+attempts.length+" 條路徑："+attempts[i].label+"。進度條跑完會叫你再按一次。");
+      return attempts[i].run().catch(function(e){
+        errors.push(attempts[i].label+"："+(e.message||e));
+        return tryNext(i+1);
+      });
+    }
+    return tryNext(0);
   }
-  function prepare(state,item,name,progEl,hint,controls){
+  function prepare(state,item,name,progEl,hint,controls,ctx){
     if(state.file) return Promise.resolve(state.file);
     if(state.preparing) return state.preparing;
     setHint(hint,"準備檔案中…正在把原檔抓到這頁，進度條跑完會叫你再按一次。");
-    state.preparing=fetchBlobAny(item,progEl).then(function(blob){
+    state.preparing=fetchBlobAny(item,progEl,ctx,hint).then(function(blob){
       var type=mimeFor(name,item.kind,blob.type);
       state.file=new File([blob],name,{type:type});
       state.blobUrl=URL.createObjectURL(state.file);
@@ -412,7 +513,7 @@
       return state.file;
     }).catch(function(e){
       state.preparing=null;
-      setHint(hint,"準備檔案失敗："+(e.message||e)+"\n這個來源可能擋跨站抓取或連結已過期，重新按一次「開始抓取」拿新連結再試。","err");
+      setHint(hint,"準備檔案失敗："+(e.message||e)+"\n已自動換過備援路徑還是不行，可能是網路不穩或連結已過期。換個網路或重新按一次「開始抓取」拿新連結再試。","err");
       throw e;
     });
     return state.preparing;
@@ -454,11 +555,29 @@
       kind.className="kind"+(item.kind==="video"?" vid":"");
       kind.textContent=item.kind==="video"?"VIDEO 影片":"PHOTO 圖片";
       card.appendChild(kind);
+      var ctx={platform:platform,sourceUrl:sourceUrl,index:i,total:items.length};
       if(item.kind==="video"){
         var v=document.createElement("video");
         v.src=item.url; v.controls=true; v.playsInline=true; v.preload="metadata";
         if(item.thumb) v.poster=item.thumb;
         card.appendChild(v);
+        if(platform==="ig"&&items.length===1){
+          // The direct fbcdn host can be unreachable from the phone (black
+          // preview with a crossed-out play icon). Swap the preview to a
+          // fresh tunnel URL; it expires in ~90s, but prepare() resolves
+          // its own fresh tunnel, so expiry only affects this preview.
+          viaCobalt(normalizeUrl(sourceUrl,platform),
+            {instances:TUNNEL_COBALT,alwaysProxy:true})
+            .then(function(titems){
+              var t=pickMatching(titems,ctx,"video");
+              if(t&&t.url&&t.url!==item.url){
+                v.addEventListener("error",function(){
+                  if(v.src!==item.url){ v.src=item.url; v.load(); }
+                });
+                v.src=t.url; v.load();
+              }
+            }).catch(function(){});
+        }
       }else{
         var img=document.createElement("img");
         img.src=item.thumb||item.url; img.alt="抓到的圖片預覽"; img.loading="lazy";
@@ -484,19 +603,19 @@
       b3.textContent="↗ 一鍵分享（先準備檔案）";
       var controls={album:b1,download:b2,share:b3};
       b1.addEventListener("click",function(){
-        if(!state.file){ prepare(state,item,name,prog,hint,controls).catch(function(){}); return; }
+        if(!state.file){ prepare(state,item,name,prog,hint,controls,ctx).catch(function(){}); return; }
         sharePrepared(state,hint);
       });
       b2.addEventListener("click",function(e){
         if(!state.file){
           e.preventDefault();
-          prepare(state,item,name,prog,hint,controls).catch(function(){});
+          prepare(state,item,name,prog,hint,controls,ctx).catch(function(){});
           return;
         }
         setHint(hint,"已送出下載。Safari 跳出下載確認時請按「允許」，網址列旁會出現 ↓，完成後去「檔案」App 的下載項目確認有沒有這個檔案。\n如果沒跳確認、檔案也沒出現（App 內建畫面常擋下載），改用「跳分享選單存相簿」選「儲存到檔案」。");
       });
       b3.addEventListener("click",function(){
-        if(!state.file){ prepare(state,item,name,prog,hint,controls).catch(function(){}); return; }
+        if(!state.file){ prepare(state,item,name,prog,hint,controls,ctx).catch(function(){}); return; }
         // Synchronous share inside the tap: shares the actual file.
         if(navigator.share&&navigator.canShare&&navigator.canShare({files:[state.file]})){
           navigator.share({files:[state.file]}).then(function(){
