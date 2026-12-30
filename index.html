@@ -157,7 +157,7 @@
     <div id="status" role="status"></div>
     <div id="results"></div>
     <p class="note" id="frameWarn" hidden>⚠️ 你現在是在 App 內建畫面開啟，iPhone 可能擋下存檔與分享選單。若按了沒反應：把匯出的 HTML 檔改用 Safari 開啟再存。</p>
-    <p class="note">iPhone 正確存法（要按兩次）：①按「存到相簿」或「下載到檔案」，先把原檔準備好（看進度條）；②準備好後再按一次同一個按鈕——存相簿會跳分享選單，選「儲存影像／儲存影片」進相簿 App（選「儲存到檔案」則進檔案 App）；下載到檔案會跳 Safari 下載確認，按允許後去「檔案」App 的下載項目找。為什麼要兩次？iPhone 規定分享選單與下載必須由你的手指當下觸發，抓檔要花時間，所以先準備、再由你親手按第二次，系統才不會擋。網頁沒辦法未經你確認直接寫入相簿。大檔（32MB 以上）也抓原檔，不經轉檔壓縮。IG 影片直連被擋時，準備檔案會自動改走伺服器轉送等備援路徑，提示會顯示正在試哪一條，不用自己重按。</p>
+    <p class="note">一篇有多張照片／多個檔案時，最上面會出現「全部存到相簿」跟「全部下載到檔案 ZIP」，一樣按兩次就整批存好。iPhone 正確存法（要按兩次）：①按「存到相簿」或「下載到檔案」，先把原檔準備好（看進度條）；②準備好後再按一次同一個按鈕——存相簿會跳分享選單，選「儲存影像／儲存影片」進相簿 App（選「儲存到檔案」則進檔案 App）；下載到檔案會跳 Safari 下載確認，按允許後去「檔案」App 的下載項目找。為什麼要兩次？iPhone 規定分享選單與下載必須由你的手指當下觸發，抓檔要花時間，所以先準備、再由你親手按第二次，系統才不會擋。網頁沒辦法未經你確認直接寫入相簿。大檔（32MB 以上）也抓原檔，不經轉檔壓縮。IG 影片直連被擋時，準備檔案會自動改走伺服器轉送等備援路徑，提示會顯示正在試哪一條，不用自己重按。</p>
   </section>
 
   <div class="scorebar" aria-hidden="true"><span>🐰×03</span><span>SCORE&nbsp; 00250</span></div>
@@ -545,9 +545,64 @@
     });
   }
 
+
+  /* ---------- bulk download: minimal ZIP (store only, photos/videos are
+     already compressed so no deflate needed) ---------- */
+  var CRC_TABLE=null;
+  function crc32(buf){
+    if(!CRC_TABLE){
+      CRC_TABLE=[];
+      for(var n=0;n<256;n++){
+        var c=n;
+        for(var k=0;k<8;k++) c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);
+        CRC_TABLE[n]=c>>>0;
+      }
+    }
+    var crc=0xFFFFFFFF, bytes=new Uint8Array(buf);
+    for(var i=0;i<bytes.length;i++) crc=CRC_TABLE[(crc^bytes[i])&0xFF]^(crc>>>8);
+    return (crc^0xFFFFFFFF)>>>0;
+  }
+  function makeZip(files){
+    // files: [{name, file}] -> Promise<Blob application/zip>
+    var enc=new TextEncoder(), parts=[], central=[], offset=0;
+    var chain=Promise.resolve();
+    files.forEach(function(f){
+      chain=chain.then(function(){ return f.file.arrayBuffer(); }).then(function(buf){
+        var nameBytes=enc.encode(f.name), crc=crc32(buf), size=buf.byteLength;
+        var local=new DataView(new ArrayBuffer(30));
+        local.setUint32(0,0x04034b50,true); local.setUint16(4,20,true);
+        local.setUint16(6,0x0800,true); // UTF-8 filename flag
+        local.setUint16(8,0,true);      // store
+        local.setUint32(14,crc,true);
+        local.setUint32(18,size,true); local.setUint32(22,size,true);
+        local.setUint16(26,nameBytes.length,true);
+        parts.push(local.buffer,nameBytes,buf);
+        var cen=new DataView(new ArrayBuffer(46));
+        cen.setUint32(0,0x02014b50,true); cen.setUint16(4,20,true);
+        cen.setUint16(6,20,true); cen.setUint16(8,0x0800,true);
+        cen.setUint16(10,0,true);
+        cen.setUint32(16,crc,true);
+        cen.setUint32(20,size,true); cen.setUint32(24,size,true);
+        cen.setUint16(28,nameBytes.length,true);
+        cen.setUint32(42,offset,true);
+        central.push(cen.buffer,nameBytes);
+        offset+=30+nameBytes.length+size;
+      });
+    });
+    return chain.then(function(){
+      var centralSize=central.reduce(function(a,b){return a+b.byteLength;},0);
+      var end=new DataView(new ArrayBuffer(22));
+      end.setUint32(0,0x06054b50,true);
+      end.setUint16(8,files.length,true); end.setUint16(10,files.length,true);
+      end.setUint32(12,centralSize,true); end.setUint32(16,offset,true);
+      return new Blob(parts.concat(central,[end.buffer]),{type:"application/zip"});
+    });
+  }
+
   /* ---------- render ---------- */
   function render(items,platform,sourceUrl){
     resultsEl.innerHTML="";
+    var entries=[];
     items.forEach(function(item,i){
       var name=fname(platform,item.kind,i,item.url);
       var card=document.createElement("div"); card.className="card";
@@ -635,6 +690,7 @@
           setHint(hint,"這台裝置不支援分享選單，請用 Safari 開這頁再試。","err");
         }
       });
+      entries.push({state:state,item:item,name:name,prog:prog,hint:hint,controls:controls,ctx:ctx});
       row.appendChild(b1); row.appendChild(b2); card.appendChild(row);
       var row2=document.createElement("div"); row2.className="row";
       row2.appendChild(b3); card.appendChild(row2);
@@ -642,7 +698,119 @@
     });
     var vids=items.filter(function(x){return x.kind==="video";}).length;
     var pics=items.length-vids;
-    showSuccess("抓到了，還沒存喔！","解析成功：共 "+items.length+" 個檔案（影片 "+vids+" 支、圖片 "+pics+" 張）。這只是抓到連結，檔案還沒進你的手機。\n下一步：按卡片上的「存到相簿」或「下載到檔案」準備檔案，準備好再按一次同一個按鈕，才會真的存。","GOT IT!");
+    if(items.length>1){
+      /* Bulk card: one tap prepares every file, second tap saves them all.
+         Album = share sheet with all files at once (iOS "儲存影像" saves
+         the whole batch to Photos). Files = one ZIP, because browsers
+         block firing many downloads from a single tap. */
+      var bulkCard=document.createElement("div"); bulkCard.className="card";
+      var bkind=document.createElement("span"); bkind.className="kind";
+      bkind.textContent="ALL 全部 "+items.length+" 個";
+      bulkCard.appendChild(bkind);
+      var bmeta=document.createElement("p"); bmeta.className="meta";
+      bmeta.textContent="這篇有 "+items.length+" 個檔案（圖片 "+pics+" 張、影片 "+vids+" 支），可以一次全部存，不用一張一張按。";
+      bulkCard.appendChild(bmeta);
+      var bhint=document.createElement("p"); bhint.className="hint";
+      bhint.setAttribute("aria-live","polite"); bulkCard.appendChild(bhint);
+      var brow=document.createElement("div"); brow.className="row";
+      var ball=document.createElement("button"); ball.type="button"; ball.className="go";
+      ball.textContent="📸 全部存到相簿（先準備 "+items.length+" 個檔案）";
+      var bzip=document.createElement("a"); bzip.className="btn";
+      var zipName=platform+"_all_"+items.length+"files.zip";
+      bzip.setAttribute("download",zipName);
+      bzip.textContent="⬇ 全部下載到檔案 ZIP（先準備）";
+      brow.appendChild(ball); brow.appendChild(bzip); bulkCard.appendChild(brow);
+      resultsEl.insertBefore(bulkCard,resultsEl.firstChild);
+
+      var bulkBusy=false, bulkReady=null, zipReady=false;
+      function prepareAll(){
+        var ready=[], failed=[], done=0;
+        var chain=Promise.resolve();
+        entries.forEach(function(en,idx){
+          chain=chain.then(function(){
+            setHint(bhint,"準備全部檔案中… "+done+" / "+entries.length+"（正在抓第 "+(idx+1)+" 個，進度看下面那張卡）");
+            return prepare(en.state,en.item,en.name,en.prog,en.hint,en.controls,en.ctx)
+              .then(function(file){ ready.push({name:en.name,file:file,index:idx}); })
+              .catch(function(){ failed.push(idx+1); })
+              .then(function(){ done++; });
+          });
+        });
+        return chain.then(function(){
+          ready.sort(function(a,b){return a.index-b.index;});
+          return {ready:ready,failed:failed};
+        });
+      }
+      function bulkReport(res){
+        var msg="準備好了 "+res.ready.length+" / "+entries.length+" 個檔案，但還沒存進手機喔！";
+        if(res.failed.length) msg+="\n第 "+res.failed.join("、")+" 個準備失敗（連結可能過期），這次不會包含它們；想補的話按下面那張卡單獨存，或重新「開始抓取」後再按一次全部。";
+        return msg;
+      }
+      ball.addEventListener("click",function(){
+        if(bulkBusy) return;
+        if(!bulkReady){
+          bulkBusy=true; ball.disabled=true;
+          prepareAll().then(function(res){
+            bulkBusy=false; ball.disabled=false;
+            if(!res.ready.length){
+              setHint(bhint,"全部準備失敗，沒有存到任何地方。換個網路或重新按「開始抓取」拿新連結再試。","err");
+              return;
+            }
+            bulkReady=res.ready.map(function(r){return r.file;});
+            ball.textContent="📸 再按一次：全部存到相簿（"+bulkReady.length+" 個）";
+            ball.className="go ready";
+            setHint(bhint,bulkReport(res)+"\n現在再按一次「全部存到相簿」，在分享選單選「儲存影像／儲存影片」，"+bulkReady.length+" 個會一次進相簿。","ok");
+          });
+          return;
+        }
+        // Synchronous share inside the tap, all files at once.
+        if(!navigator.share||!navigator.canShare||!navigator.canShare({files:bulkReady})){
+          setHint(bhint,"這台裝置／這個瀏覽器不支援一次分享多個檔案，所以沒有存到任何地方。\n替代做法：按「全部下載到檔案 ZIP」，或用 Safari 開這頁再試。","err");
+          return;
+        }
+        var p;
+        try{ p=navigator.share({files:bulkReady}); }
+        catch(e){
+          setHint(bhint,"分享選單開不起來（"+(e.name||"錯誤")+"），沒有存到任何地方。替代做法：按「全部下載到檔案 ZIP」。","err");
+          return;
+        }
+        setHint(bhint,"分享選單已開啟：選「儲存影像／儲存影片」，"+bulkReady.length+" 個檔案會一次進相簿。");
+        p.then(function(){
+          setHint(bhint,"分享選單已完成。若你剛選了「儲存影像／儲存影片」，去相簿 App 確認 "+bulkReady.length+" 個都在不在。","ok");
+          showSuccess("完成！去確認一下 🎉","分享選單已經跑完。選了「儲存影像／影片」就去相簿 App 看 "+bulkReady.length+" 個檔案有沒有全部進去——有看到才算真的存好。");
+        }).catch(function(e){
+          if(e&&e.name==="AbortError") setHint(bhint,"你取消了分享選單，這次沒有存到任何地方。想存的話再按一次「全部存到相簿」。","err");
+          else setHint(bhint,"存檔失敗（"+((e&&e.name)||"錯誤")+"），沒有存到任何地方。替代做法：按「全部下載到檔案 ZIP」。","err");
+        });
+      });
+      bzip.addEventListener("click",function(e){
+        if(zipReady){
+          setHint(bhint,"已送出 ZIP 下載。Safari 跳出下載確認時請按「允許」，完成後去「檔案」App 的下載項目確認 "+zipName+"，點開就能解壓縮看到全部檔案。","ok");
+          return;
+        }
+        e.preventDefault();
+        if(bulkBusy) return;
+        bulkBusy=true;
+        prepareAll().then(function(res){
+          if(!res.ready.length){
+            bulkBusy=false;
+            setHint(bhint,"全部準備失敗，沒有下載到任何東西。換個網路或重新按「開始抓取」拿新連結再試。","err");
+            return null;
+          }
+          setHint(bhint,"打包 ZIP 中…（"+res.ready.length+" 個檔案）");
+          return makeZip(res.ready).then(function(blob){
+            bulkBusy=false; zipReady=true;
+            bzip.href=URL.createObjectURL(blob);
+            bzip.textContent="⬇ 再按一次：真的下載 ZIP（"+res.ready.length+" 個檔案）";
+            bzip.className="btn ready";
+            setHint(bhint,bulkReport(res)+"\nZIP 已打包好（"+(blob.size/1048576).toFixed(1)+" MB），再按一次「真的下載 ZIP」存進檔案 App。","ok");
+          });
+        }).catch(function(err){
+          bulkBusy=false;
+          setHint(bhint,"打包失敗："+(err.message||err)+"，沒有下載到任何東西。改按「全部存到相簿」試試。","err");
+        });
+      });
+    }
+    showSuccess("抓到了，還沒存喔！","解析成功：共 "+items.length+" 個檔案（影片 "+vids+" 支、圖片 "+pics+" 張）。這只是抓到連結，檔案還沒進你的手機。\n下一步："+(items.length>1?"最上面有「全部存到相簿／全部下載 ZIP」，按一次準備全部、再按一次就整批存好；也可以用下面每張卡單獨存。":"按卡片上的「存到相簿」或「下載到檔案」準備檔案，準備好再按一次同一個按鈕，才會真的存。"),"GOT IT!");
   }
 
   /* ---------- main flow ---------- */
