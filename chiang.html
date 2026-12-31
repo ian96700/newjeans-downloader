@@ -12,19 +12,19 @@ button,a.btn{display:inline-block;padding:12px 20px;border:0;border-radius:999px
 </style>
 </head>
 <body>
-<video controls playsinline preload="metadata" src="chiang-meme-exact.mp4"></video>
+<video controls playsinline preload="metadata" src="chiang2.mp4"></video>
 <div class="actions">
 <button id="save" type="button">存到相簿</button>
-<a class="btn" href="chiang-meme-exact.mp4" download="chiang-meme-exact.mp4">下載到檔案</a>
+<a class="btn" href="chiang2.mp4" download="chiang2.mp4">下載到檔案</a>
 </div>
 <p id="msg"></p>
 <script>
 document.getElementById('save').addEventListener('click', async () => {
   const msg = document.getElementById('msg');
   try {
-    const res = await fetch('chiang-meme-exact.mp4');
+    const res = await fetch('chiang2.mp4');
     const blob = await res.blob();
-    const file = new File([blob], 'chiang-meme-exact.mp4', {type: blob.type || 'video/mp4'});
+    const file = new File([blob], 'chiang2.mp4', {type: blob.type || 'video/mp4'});
     if (navigator.canShare && navigator.canShare({files: [file]})) {
       await navigator.share({files: [file]});
     } else {
